@@ -63,6 +63,9 @@ main { padding: 8px 12px 12px; }
   background: color-mix(in srgb, var(--err) 12%, transparent);
   color: var(--err);
 }
+#notice .notice-h { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+#notice ul { margin: 4px 0 0; padding-left: 18px; }
+#notice li { overflow-wrap: anywhere; }
 button {
   font: inherit;
   border: 1px solid var(--line);

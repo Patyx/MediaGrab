@@ -73,8 +73,28 @@
     </section>
 
     <section>
-      <h2>Compression (HEVC, needs the helper)</h2>
-      <label class="check"><input id="autoCompress" type="checkbox"> Pre-tick "Compress to HEVC" for videos over the bitrate limit (also applies to right-click downloads)</label>
+      <h2>Compression (AV1 or HEVC, needs the helper)</h2>
+      <label class="check"><input id="autoCompress" type="checkbox"> Pre-tick "Compress" for videos whose estimate is over the bitrate limit (unknown size or resolution: left off; right-click downloads: the helper checks the saved file)</label>
+      <label>Codec
+        <select id="codec">
+          <option value="av1">AV1 (smaller; NVIDIA RTX 40/50 graphics card, else HEVC)</option>
+          <option value="hevc">HEVC</option>
+        </select>
+      </label>
+      <label id="av1Row">AV1 quality
+        <select id="av1Offset">
+          <option value="-4">-4: best quality, biggest</option>
+          <option value="-3">-3</option>
+          <option value="-2">-2</option>
+          <option value="-1">-1</option>
+          <option value="0">0: safe baselines (default)</option>
+          <option value="1">+1</option>
+          <option value="2">+2</option>
+          <option value="3">+3</option>
+          <option value="4">+4: smallest</option>
+        </select>
+      </label>
+      <p class="note" id="av1Preview"></p>
       <div class="pair">
         <label>Limit at 720p (kbps)
           <input id="limit720" type="number" min="300" max="50000" step="100">
@@ -97,7 +117,7 @@
         </select>
       </label>
       <p class="note" id="encDetected">Detecting encoders…</p>
-      <label>Quality
+      <label>HEVC quality (also when AV1 isn't available)
         <select id="quality"></select>
       </label>
       <label>CPU encoder speed

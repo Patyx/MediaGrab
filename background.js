@@ -137,14 +137,17 @@ let lastError = null;
 
 // Finished jobs survive service-worker restarts (session storage), so a reopened popup
 // still shows "Saved · size" with its open buttons.
-const PUBLIC = ['jobId', 'key', 'state', 'pct', 'kbps', 'error', 'warning', 'note', 'mode', 'via', 'path', 'size', 'downloadId', 'at'];
+const PUBLIC = ['jobId', 'key', 'name', 'state', 'pct', 'kbps', 'error', 'warning', 'note', 'mode', 'via', 'path', 'size', 'downloadId', 'at', 'seen'];
 const pick = (j) => Object.fromEntries(PUBLIC.map((k) => [k, j[k]]));
 const restored = chrome.storage.session.get('jobs').then(({ jobs: saved }) => {
   for (const j of saved || []) if (!jobs.has(j.jobId)) jobs.set(j.jobId, j);
+  pushStatus(); // the badge and its tooltip after a service-worker restart
 }).catch(() => {});
 
 const snapshot = () => ({
   jobs: [...jobs.values()].map(pick),
+  // b: failed jobs not dismissed yet (also from other pages), for the popup's problem list.
+  failed: [...jobs.values()].filter((j) => j.state === 'error' && !j.seen).map(pick),
   lastError: lastError && Date.now() - lastError.at < 5 * 60e3 ? lastError.message : null,
 });
 
@@ -157,9 +160,14 @@ function pushStatus() {
     const all = [...jobs.values()];
     const active = all.filter((j) => !FINISHED.has(j.state)).length;
     const snap = snapshot();
-    const failed = all.some((j) => j.state === 'error') || !!snap.lastError;
+    // The red "!" means something failed. Its tooltip says what (and the popup lists it at the top,
+    // whatever page it was on, until you dismiss it).
+    const errs = all.filter((j) => j.state === 'error' && !j.seen);
+    const failed = errs.length > 0 || !!snap.lastError;
     chrome.action.setBadgeBackgroundColor({ color: active ? '#2563eb' : '#dc2626' });
     chrome.action.setBadgeText({ text: active ? String(active) : failed ? '!' : '' });
+    const why = [snap.lastError, ...errs.slice(-3).map((j) => `${j.name || 'download'}: ${j.error}`)].filter(Boolean);
+    chrome.action.setTitle({ title: failed && !active ? `MediaGrab: ${errs.length + (snap.lastError ? 1 : 0)} failed (open the popup for details)\n${why.join('\n')}`.slice(0, 900) : active ? `MediaGrab: ${active} running` : 'MediaGrab' }).catch(() => {});
     chrome.runtime.sendMessage({ to: 'popup', type: 'MG_STATUS', data: snap }).catch(() => {});
     chrome.storage.session.set({ jobs: all.filter((j) => FINISHED.has(j.state)).map(pick) }).catch(() => {});
   }, 100);
@@ -259,7 +267,7 @@ async function deliver(j, url, ext) {
   j.downloadId = await saveFile(url, j.name, ext);
 }
 
-// Re-encode a saved video to HEVC via the helper; returns { path, size } of the kept file.
+// Re-encode a saved video to AV1 (or HEVC) via the helper; returns { path, size } of the kept file.
 async function runCompress(j, input, output) {
   const prefs = await getSettings();
   if (helperOutdated((await helperStatus()).version)) {
@@ -273,6 +281,7 @@ async function runCompress(j, input, output) {
   try {
     r = await helperCompress({
       input, output, mode: j.compress === 'force' ? 'force' : 'auto',
+      codec: prefs.codec === 'hevc' ? 'hevc' : 'av1', av1Offset: Number(prefs.av1Offset) || 0,
       limit720: prefs.limit720, limit1080: prefs.limit1080, limit2160: prefs.limit2160, encoder: prefs.encoder,
       quality: String(normalizeQuality(prefs.quality)), x265Preset: prefs.x265Preset, minSavings: prefs.minSavings,
       audioCompress: prefs.audioCompress !== false, audioLimit: prefs.audioLimit, audioTarget: prefs.audioTarget,
@@ -287,10 +296,14 @@ async function runCompress(j, input, output) {
     return { path: input, size: null };
   }
   const audioNote = r.reAudio ? ` · audio ${r.akbps}→${r.audioTarget} kbps` : '';
-  if (r.outcome === 'compressed') j.note = `HEVC ${100 - r.savedPct}% (was ${fmtSize(r.origSize)})${audioNote}`;
+  // Older helpers don't report the codec: HEVC.
+  const cn = r.codec === 'av1' ? 'AV1' : 'HEVC';
+  const fellBack = prefs.codec !== 'hevc' && r.codec !== 'av1' && ['compressed', 'kept', 'aborted'].includes(r.outcome)
+    ? ` · HEVC: ${r.av1Why || 'no AV1 encoder on this PC (needs an NVIDIA RTX 40/50)'}` : '';
+  if (r.outcome === 'compressed') j.note = `${cn} ${100 - r.savedPct}% (was ${fmtSize(r.origSize)})${r.cq ? ` · CQ ${r.cq}` : ''}${audioNote}${fellBack}`;
   else if (r.outcome === 'cancelled') j.note = 'compression cancelled, kept the original';
-  else if (r.outcome === 'kept') j.note = `kept original: HEVC only saved ${r.savedPct}%`;
-  else if (r.outcome === 'aborted') j.note = `kept original: stopped early, HEVC would only save ~${Math.max(0, r.savedPct)}%`;
+  else if (r.outcome === 'kept') j.note = `kept original: ${cn} only saved ${r.savedPct}%${fellBack}`;
+  else if (r.outcome === 'aborted') j.note = `kept original: stopped early, ${cn} would only save ~${Math.max(0, r.savedPct)}%${fellBack}`;
   else if (r.outcome === 'under-limit') j.note = `kept original: ${fmtRate(r.vkbps)} is under the ${fmtRate(r.limit)} limit`;
   else if (r.outcome === 'failed') j.warning = `compression failed (${r.error}), saved the original`;
   return { path: r.path, size: r.size };
@@ -439,6 +452,12 @@ const handlers = {
       finish(j, await runCompress(j, path, path));
       pushStatus();
     })();
+  },
+  // The popup's problem list: "Dismiss" clears the red "!" (the failed rows stay on their own pages).
+  MG_CLEAR_ERRORS() {
+    lastError = null;
+    for (const j of jobs.values()) if (j.state === 'error') j.seen = true;
+    pushStatus();
   },
   MG_HELPER_ENCODERS({ force }) {
     return helperEncoders(!!force);

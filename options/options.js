@@ -1,5 +1,5 @@
 import { DEFAULTS, getSettings, buildName } from '../lib/settings.js';
-import { limitKbps, encoderName, QUALITY, qualityLabel, normalizeQuality } from '../lib/compress.js';
+import { limitKbps, encoderName, QUALITY, qualityLabel, normalizeQuality, av1Cq } from '../lib/compress.js';
 import { helperOutdated, MIN_HELPER } from '../lib/helper.js';
 
 const $ = (id) => document.getElementById(id);
@@ -14,7 +14,7 @@ function read() {
     const el = $(k);
     if (!el) continue;
     if (el.type === 'checkbox') s[k] = el.checked;
-    else if (el.type === 'number' || k === 'maxHeight') s[k] = Number(el.value) || 0;
+    else if (el.type === 'number' || k === 'maxHeight' || k === 'av1Offset') s[k] = Number(el.value) || 0;
     else s[k] = el.value;
   }
   return s;
@@ -26,6 +26,11 @@ function refresh(s) {
   $('folder').disabled = s.saveAs;
   const lim = (h) => Math.round(limitKbps(h, s.limit720, s.limit1080, s.limit2160) / 100) * 100;
   $('limitPreview').textContent = `Videos above these bitrates count as "worth compressing". In between, the curve through these three points gives: 480p ${lim(480)} · 1440p ${lim(1440)} kbps.`;
+  // AV1: CQ per resolution (NVENC AV1, p7 UHQ, temporal filter off, spatial AQ 6, 10-bit).
+  const o = Number(s.av1Offset) || 0;
+  $('av1Row').hidden = s.codec === 'hevc';
+  $('av1Preview').hidden = s.codec === 'hevc';
+  $('av1Preview').textContent = `AV1 CQ by resolution (shorter side): 480p ${av1Cq(480, o)} · 720p ${av1Cq(720, o)} · 1080p ${av1Cq(1080, o)} · 1440p ${av1Cq(1440, o)} · 4K ${av1Cq(2160, o)}. The baselines are the Library Scanner's HQ level (about VMAF 96.5 on average); each step is about 4-5% in size. Needs helper 1.7.0+ (older helpers compress to HEVC).`;
 }
 
 async function save() {
@@ -53,6 +58,7 @@ for (const level of QUALITY.levels) $('quality').append(new Option(String(level)
   refresh(s);
   relabelQuality();
   $('encoder').addEventListener('change', relabelQuality);
+  $('codec').addEventListener('change', () => { if (detected) detectEncoders(true); });
   checkHelper(true).then(detectEncoders);
 })();
 
@@ -80,8 +86,10 @@ async function detectEncoders(installed) {
   detected = e;
   relabelQuality();
   const gpus = ['nvenc', 'qsv', 'amf'].filter((k) => e[k]);
-  out.textContent = `Detected on this PC: ${[...gpus.map(encoderName), e.x265 ? encoderName('x265') : null].filter(Boolean).join(' · ') || 'none'}. ` +
-    `Auto uses ${gpus.length ? encoderName(gpus[0]) : 'x265 (CPU)'}.`;
+  const hevc = gpus.length ? encoderName(gpus[0]) : 'x265 (CPU)';
+  const codec = $('codec').value;
+  out.textContent = `Detected on this PC: ${[e.av1_nvenc ? encoderName('av1_nvenc') : null, ...gpus.map(encoderName), e.x265 ? encoderName('x265') : null].filter(Boolean).join(' · ') || 'none'}. ` +
+    (codec === 'hevc' ? `HEVC with ${hevc}.` : e.av1_nvenc ? `AV1 with NVIDIA NVENC AV1 (HEVC fallback: ${hevc}).` : `No AV1 encoder (needs an NVIDIA RTX 40/50, and helper 1.7.0+): HEVC with ${hevc}.`);
 }
 
 // ---------------------------------------------------------------- helper status

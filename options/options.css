@@ -84,3 +84,4 @@ pre {
 .ok { color: var(--ok); }
 .bad { color: #dc2626; }
 .pair + .note { margin-left: 0; margin-top: 2px; }
+[hidden] { display: none !important; }

@@ -6,7 +6,7 @@
 
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
-$Version = '1.6.2'
+$Version = '1.7.0'
 $null = Add-Type -AssemblyName System.Windows.Forms
 $null = Add-Type -AssemblyName System.Drawing
 
@@ -493,6 +493,29 @@ function Get-Quality([string]$enc, [string]$level) {
   return $t[5]
 }
 
+# AV1 CQ per resolution class (short side): the Library Scanner's HQ baselines for NVENC AV1
+# (about VMAF 96.5 over ~3000 compressed files), moved by the offset from Settings (-4..+4).
+# Mirrors av1Cq in lib/compress.js.
+function Get-Av1Cq([int]$short, [int]$offset) {
+  if ($short -le 0) { $short = 1080 }
+  $base = $(if ($short -le 600) { 29 } elseif ($short -le 900) { 33 } elseif ($short -le 1260) { 36 } elseif ($short -le 1800) { 38 } else { 40 })
+  $off = [math]::Max(-4, [math]::Min(4, $offset))
+  return [int][math]::Max(10, [math]::Min(63, $base + $off))
+}
+
+# NVENC AV1 (RTX 40 / 50), as the Library Scanner's Slow route: p7, UHQ tune with its temporal
+# filter off, spatial AQ strength 6, lookahead 16, 10-bit. $tier: what the driver accepts:
+# 'uhq' (with temporal AQ and B-frame references), 'uhq-lite', 'hq' (no UHQ tune).
+function Get-Av1Args([int]$q, [int]$capK, [string]$tier) {
+  $cap = @()
+  if ($capK -gt 0) { $cap = @('-maxrate', "${capK}k", '-bufsize', "$($capK * 2)k") }
+  $a = @('-c:v', 'av1_nvenc', '-preset', 'p7', '-tune', $(if ($tier -eq 'hq') { 'hq' } else { 'uhq' }), '-multipass', 'disabled',
+    '-rc', 'vbr', '-cq', "$q", '-b:v', '0', '-spatial-aq', '1', '-aq-strength', '6', '-rc-lookahead', '16', '-g', '600')
+  if ($tier -ne 'hq') { $a += @('-tf_level', '0') }
+  if ($tier -eq 'uhq') { $a += @('-temporal-aq', '1', '-bf', '4', '-b_ref_mode', 'middle') }
+  return $a + @('-pix_fmt', 'p010le') + $cap
+}
+
 # ffmpeg video encoder arguments. GPU encoders use their slowest, most efficient presets
 # ('full'); 'basic' drops the options older GPUs/drivers reject.
 function Get-EncoderArgs([string]$enc, [int]$q, [int]$capK, [string]$tier, [string]$x265Preset) {
@@ -523,7 +546,7 @@ function Get-EncoderArgs([string]$enc, [int]$q, [int]$capK, [string]$tier, [stri
 function Get-Encoders([bool]$force) {
   $ff = Get-Ff 'ffmpeg'
   if (-not $ff) { throw 'ffmpeg not found. Run install.bat from the MediaGrab helper folder.' }
-  $stamp = "$ff|$((Get-Item -LiteralPath $ff).LastWriteTimeUtc.Ticks)"
+  $stamp = "$ff|$((Get-Item -LiteralPath $ff).LastWriteTimeUtc.Ticks)|av1"
   $s = Read-State
   if (-not $force -and $s.encoders -and $s.encoders.stamp -eq $stamp) { return $s.encoders }
   $out = New-Object Collections.Generic.List[string]
@@ -540,6 +563,14 @@ function Get-Encoders([bool]$force) {
       }
     }
     $res[$e] = $tier
+  }
+  # NVENC AV1 (1.7.0): the tier the driver accepts, or $null.
+  $res.av1_nvenc = $null
+  if ($listed -match '\bav1_nvenc\b') {
+    foreach ($t in 'uhq', 'uhq-lite', 'hq') {
+      $argv = @('-hide_banner', '-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=size=640x360:rate=30', '-t', '1') + (Get-Av1Args 40 0 $t) + @('-f', 'null', '-')
+      if ((Invoke-Tool $ff $argv $null).code -eq 0) { $res.av1_nvenc = $t; break }
+    }
   }
   $s.encoders = $res
   Write-State $s
@@ -582,13 +613,22 @@ function Invoke-Compress($m) {
     $tier = $null
     if ($choice -ne 'x265') { $tier = $encs.$choice; if (-not $tier) { $choice = 'x265' } }
     $cap = [int][math]::Min($limit, [math]::Max(300.0, $probe.vkbps))
+    # AV1 (1.7.0, the default): NVENC AV1 when the card has it and the encoder setting allows a GPU;
+    # otherwise HEVC as before, and the result says why.
+    $hevcChoice = $choice; $hevcTier = $tier
+    $av1Why = $null
+    if ([string]$m.codec -ne 'hevc') {
+      if (-not $encs.av1_nvenc) { $av1Why = 'no AV1 encoder on this PC (needs an NVIDIA RTX 40/50)' }
+      elseif (@('auto', 'nvenc', '') -notcontains [string]$m.encoder) { $av1Why = "the encoder setting is $([string]$m.encoder)" }
+      else { $choice = 'av1_nvenc'; $tier = $encs.av1_nvenc }
+    }
 
     $ff = Get-Ff 'ffmpeg'
-    $tmp = "$outPath.mg-hevc.mp4"
+    $tmp = "$outPath.mg-comp.mp4"
     # The compressed file is saved next to the original's name with "_comp" appended.
     $compPath = Get-UniquePath ([IO.Path]::Combine([IO.Path]::GetDirectoryName($outPath), [IO.Path]::GetFileNameWithoutExtension($outPath) + '_comp.mp4'))
     $state = @{ last = -1; dur = $probe.dur; frames = [double]$probe.frames; f = 0.0; t = 0.0; bytes = 0.0; kbps = 0
-      orig = [double]$probe.size; min = [double]$m.minSavings; projected = 0.0; sent = 0
+      orig = [double]$probe.size; min = [double]$m.minSavings; projected = 0.0; sent = 0; q = 0
       audio = $(if ($reAudio) { $aTarget * 1000 / 8 * $probe.dur } else { [double]$probe.audioBytes }) }
     $onLine = {
       param($l)
@@ -627,21 +667,22 @@ function Invoke-Compress($m) {
     }
     $encode = {
       param($enc, $tr)
-      $q = Get-Quality $enc ([string]$m.quality)
+      if ($enc -eq 'av1_nvenc') { $q = Get-Av1Cq $short ([int]$m.av1Offset); $vArgs = Get-Av1Args $q $cap $tr; $tag = @() }
+      else { $q = Get-Quality $enc ([string]$m.quality); $vArgs = Get-EncoderArgs $enc $q $cap $tr ([string]$m.x265Preset); $tag = @('-tag:v', 'hvc1') }
+      $state.q = $q
       $audioArgs = $(if ($reAudio) { @('-c:a', 'aac', '-b:a', "${aTarget}k") } else { @('-c:a', 'copy') })
       # -fps_mode passthrough: keep every frame with its timestamp (MP4 output would otherwise
       # turn variable-frame-rate video, e.g. TikTok/Instagram/phone clips, into constant frame
       # rate by duplicating or dropping frames).
       $argv = @('-hide_banner', '-nostdin', '-y', '-v', 'error', '-i', $in, '-map', '0:v:0', '-map', '0:a?', '-fps_mode', 'passthrough') + $audioArgs +
-        (Get-EncoderArgs $enc $q $cap $tr ([string]$m.x265Preset)) +
-        @('-tag:v', 'hvc1', '-movflags', '+faststart', '-map_metadata', '0', '-stats', '-stats_period', '0.5', '-progress', 'pipe:2', $tmp)
+        $vArgs + $tag + @('-movflags', '+faststart', '-map_metadata', '0', '-stats', '-stats_period', '0.5', '-progress', 'pipe:2', $tmp)
       return Invoke-Ffmpeg $ff $argv $onLine (Join-Path $Root 'last-compress.log')
     }
     $abortResult = {
       Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
       Move-Result $in $outPath
       $proj = [math]::Round((1 - $state.projected / $state.orig) * 100)
-      Send ($base + @{ path = $outPath; size = $probe.size; outcome = 'aborted'; savedPct = $proj; encoder = $choice })
+      Send ($base + @{ path = $outPath; size = $probe.size; outcome = 'aborted'; savedPct = $proj; encoder = $choice; codec = $(if ($choice -eq 'av1_nvenc') { 'av1' } else { 'hevc' }); cq = $state.q; av1Why = $av1Why })
     }
     $wasCancelled = {
       param($res)
@@ -658,6 +699,15 @@ function Invoke-Compress($m) {
     $r = & $encode $choice $tier
     if (& $wasCancelled $r) { & $cancelResult; return }
     if ($r.aborted) { & $abortResult; return }
+    if ($r.code -ne 0 -and $choice -eq 'av1_nvenc') {
+      # AV1 failed on this file: HEVC with the encoder it would have used.
+      Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
+      $av1Why = "AV1 failed: $(($r.err.Trim() -split "`r?`n" | Select-Object -Last 1) -join ' ')"
+      $choice = $hevcChoice; $tier = $hevcTier
+      $r = & $encode $choice $tier
+      if (& $wasCancelled $r) { & $cancelResult; return }
+      if ($r.aborted) { & $abortResult; return }
+    }
     if ($r.code -ne 0 -and $choice -ne 'x265') {
       # GPU encoder failed on this file: fall back to the CPU.
       Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
@@ -676,12 +726,12 @@ function Invoke-Compress($m) {
     if ($saved -lt [double]$m.minSavings) {
       Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
       Move-Result $in $outPath
-      Send ($base + @{ path = $outPath; size = $probe.size; outcome = 'kept'; savedPct = $saved; encoder = $choice })
+      Send ($base + @{ path = $outPath; size = $probe.size; outcome = 'kept'; savedPct = $saved; encoder = $choice; codec = $(if ($choice -eq 'av1_nvenc') { 'av1' } else { 'hevc' }); cq = $state.q; av1Why = $av1Why })
       return
     }
     Move-Item -LiteralPath $tmp -Destination $compPath -Force
     Remove-Item -LiteralPath $in -Force -ErrorAction SilentlyContinue
-    Send ($base + @{ path = $compPath; size = $newSize; outcome = 'compressed'; savedPct = $saved; encoder = $choice })
+    Send ($base + @{ path = $compPath; size = $newSize; outcome = 'compressed'; savedPct = $saved; encoder = $choice; codec = $(if ($choice -eq 'av1_nvenc') { 'av1' } else { 'hevc' }); cq = $state.q; av1Why = $av1Why })
   } catch {
     # Never lose the download: put the original where the user asked for it.
     if ((Test-Path -LiteralPath $in) -and -not (Test-Path -LiteralPath $outPath)) { Move-Result $in $outPath }

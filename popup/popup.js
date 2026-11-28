@@ -8,7 +8,7 @@ const noticeEl = document.getElementById('notice');
 const rows = new Map(); // item key -> { status element, kind, sig }
 let items = [];
 
-// Per-video "Compress to HEVC" toggles: key -> { on, touched }. An untouched toggle that was
+// Per-video "Compress" toggles (AV1 or HEVC, Settings): key -> { on, touched }. An untouched toggle that was
 // pre-ticked by the auto setting sends 'auto' (helper re-checks the real bitrate); one the
 // user ticked sends 'force'.
 const compressState = new Map();
@@ -111,7 +111,7 @@ function makeChip(key, initialOn) {
   track.append(el('span', 'knob'));
   chip.append(track, el('span', 'tlabel', 'Compress'));
   const paint = () => chip.setAttribute('aria-checked', String(compressState.get(key).on));
-  chip.title = 'Re-encode to HEVC after saving (keeps the original if it saves too little)';
+  prefsP.then((p) => { chip.title = `Re-encode to ${p.codec === 'hevc' ? 'HEVC' : 'AV1 (HEVC on PCs without an AV1 encoder)'} after saving; keeps the original if it saves too little`; });
   chip.onclick = () => {
     const c = compressState.get(key);
     c.on = !c.on;
@@ -137,8 +137,9 @@ async function decorate() {
       r.est.title = 'Over your bitrate limit: worth compressing';
     }
     if (canCompress && !r.chipSlot.firstChild) {
-      // Pre-tick when over the limit; unknown bitrate + auto still lets the helper decide.
-      r.chipSlot.append(outdated ? outdatedChip(helper.version) : makeChip(key, prefs.autoCompress && over !== false));
+      // Pre-tick only when the estimate says it's over the limit: an unknown size or resolution
+      // stays off (tick it by hand to compress anyway).
+      r.chipSlot.append(outdated ? outdatedChip(helper.version) : makeChip(key, !!(prefs.autoCompress && over === true)));
     }
   }
   // Rows restored before we knew compression is available: redraw their status/buttons.
@@ -156,7 +157,11 @@ async function fetchSizes(prefs) {
     for (let next; (next = queue.shift());) {
       const [key, r] = next;
       const res = await sw({ type: 'MG_SIZE', item: r.item }).catch(() => null);
-      if (!res?.ok || !res.data?.bytes) continue;
+      if (!res?.ok || !res.data?.bytes) {
+        // Nothing known at all: say so (that's also why Compress isn't pre-ticked).
+        if (!r.est.textContent && r.kind === 'video') { r.est.textContent = 'size unknown'; r.est.title = "The site didn't say how big this video is, so it isn't pre-ticked for compression"; }
+        continue;
+      }
       const est = { ...(r.item.est || {}), bytes: res.data.bytes, exact: true };
       if (est.dur) {
         // Video bitrate from the real size (minus ~128 kbps audio when it's one muxed file).
@@ -169,7 +174,7 @@ async function fetchSizes(prefs) {
       const over = overLimit(est, prefs);
       r.est.classList.toggle('over', !!over);
       const c = compressState.get(key);
-      if (c && !c.touched) { c.on = !!(prefs.autoCompress && over !== false); r.chipSlot.firstChild?.repaint?.(); }
+      if (c && !c.touched) { c.on = !!(prefs.autoCompress && over === true); r.chipSlot.firstChild?.repaint?.(); }
     }
   };
   await Promise.all([worker(), worker(), worker(), worker()]);
@@ -260,12 +265,12 @@ function fileButtons(j, kind) {
 
 // A saved video that wasn't compressed gets a "Compress" button for the saved file.
 function offerCompressLater(r, key, j) {
-  if (!r.chipSlot || !compressReady || !j.path || /^HEVC/.test(j.note || '')) {
-    if (r.chipSlot && /^HEVC/.test(j.note || '')) r.chipSlot.replaceChildren();
+  if (!r.chipSlot || !compressReady || !j.path || /^(HEVC|AV1)/.test(j.note || '')) {
+    if (r.chipSlot && /^(HEVC|AV1)/.test(j.note || '')) r.chipSlot.replaceChildren();
     return;
   }
   const btn = el('button', 'compress-now', '⇣ Compress');
-  btn.title = 'Compress the saved file to HEVC now (keeps the original if it saves too little)';
+  btn.title = 'Compress the saved file now (AV1 or HEVC as in Settings; keeps the original if it saves too little)';
   btn.onclick = () => {
     btn.disabled = true;
     sw({ type: 'MG_COMPRESS_FILE', key, path: j.path }).catch(() => {});
@@ -299,7 +304,7 @@ function setBar(bar, j) {
   if (!bar) return;
   const st = j.state;
   const dl = st === 'downloading' ? j.pct || 0 : st === 'queued' ? 0 : 100;
-  const cp = st === 'compressing' ? j.pct || 0 : st === 'done' && j.note && /HEVC|stopped early|only saved/.test(j.note) ? 100 : 0;
+  const cp = st === 'compressing' ? j.pct || 0 : st === 'done' && j.note && /^(HEVC|AV1)|stopped early|only saved/.test(j.note) ? 100 : 0;
   bar.dl.style.width = `${dl}%`;
   bar.cp.style.width = `${cp}%`;
   bar.el.classList.toggle('on', ACTIVE.has(st));
@@ -340,8 +345,26 @@ let lastStatus = null;
 function applyStatus(data) {
   lastStatus = data;
   for (const j of data?.jobs || []) setStatus(j.key, j); // later jobs for the same key win
-  noticeEl.hidden = !data?.lastError;
-  noticeEl.textContent = data?.lastError || '';
+  showProblems(data);
+}
+
+// What the red "!" on the toolbar icon means: failed downloads / compressions (from any page,
+// until dismissed) and the last error that wasn't tied to a file (e.g. a right-click with no media).
+function showProblems(data) {
+  const failed = (data?.failed || []).filter((j) => !rows.has(j.key) || !rows.get(j.key).status.textContent);
+  const lines = [...(data?.lastError ? [data.lastError] : []), ...failed.map((j) => `${j.name || 'Download'}: ${j.error || 'failed'}`)];
+  const anyFailed = lines.length || (data?.failed || []).length;
+  noticeEl.hidden = !anyFailed;
+  if (!anyFailed) { noticeEl.replaceChildren(); return; }
+  const head = el('div', 'notice-h');
+  head.append(el('b', '', (data?.failed || []).length + (data?.lastError ? 1 : 0) > 1 ? 'These failed:' : 'This failed:'));
+  const dis = el('button', 'mini', 'Dismiss');
+  dis.title = 'Clear the red "!" on the toolbar icon';
+  dis.onclick = () => { sw({ type: 'MG_CLEAR_ERRORS' }).catch(() => {}); noticeEl.hidden = true; };
+  head.append(dis);
+  const ul = el('ul');
+  for (const t of lines.length ? lines : ['A download on this page failed: see its row below.']) ul.append(el('li', '', t));
+  noticeEl.replaceChildren(head, ul);
 }
 
 chrome.runtime.onMessage.addListener((msg) => {
@@ -397,7 +420,7 @@ async function fillQualities(sel, hint, est, chip, key, url) {
     const over = overLimit(e, prefs);
     est.classList.toggle('over', !!over);
     const c = compressState.get(key);
-    if (c && !c.touched) { c.on = !!(prefs.autoCompress && over !== false); chip?.repaint(); }
+    if (c && !c.touched) { c.on = !!(prefs.autoCompress && over === true); chip?.repaint(); }
   };
   showEst();
   sel.onchange = () => {
