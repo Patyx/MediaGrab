@@ -488,6 +488,15 @@ const handlers = {
       pushStatus();
     })();
   },
+  // The popup's ↻: forget every finished job (saved / failed / cancelled), the last error and the
+  // yt-dlp probes; downloads and compressions still running carry on.
+  async MG_RESET() {
+    for (const [id, j] of jobs) if (FINISHED.has(j.state)) { revoke(j); jobs.delete(id); }
+    lastError = null;
+    probes.clear();
+    await chrome.storage.session.set({ jobs: [] }).catch(() => {});
+    pushStatus();
+  },
   // The popup's problem list: "Dismiss" clears the red "!" (the failed rows stay on their own pages).
   MG_CLEAR_ERRORS() {
     lastError = null;

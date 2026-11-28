@@ -170,32 +170,58 @@
     const arts = [...document.querySelectorAll('article')];
     return arts.find((a) => tweetIdFromArticle(a) === id) || (idFromUrl(location.pathname) === id ? arts[0] : null);
   };
+  // Playlists X's player requested, as the hook saw them (complete), plus the browser's request
+  // list (for tabs opened before MediaGrab, where the hook came late).
+  const playlists = new Map(); // url -> time requested (ms since page load)
+  MG.onUrl = (url, t) => { if (/^https:\/\/video\.twimg\.com\//.test(url)) playlists.set(url, Math.max(playlists.get(url) || 0, Number(t) || performance.now())); };
+
   function fromPlayer(id) {
     const art = articleFor(id);
     if (!art) return null;
-    const loaded = performance.getEntriesByType('resource').map((e) => e.name).filter((u) => /^https:\/\/video\.twimg\.com\//.test(u));
+    for (const e of performance.getEntriesByType('resource')) if (/^https:\/\/video\.twimg\.com\/.+\.m3u8(\?|$)/.test(e.name) && !playlists.has(e.name)) playlists.set(e.name, e.startTime);
+    const entries = [...playlists].filter(([u]) => /\.m3u8(\?|#|$)/.test(u)).map(([name, startTime]) => ({ name, startTime }));
+    const isMaster = (u) => /\/pl\/[^/]+\.m3u8/.test(u) && !/\/(avc1|hevc|mp4a|vp09)\//.test(u);
+    const midOf = (poster) => (String(poster || '').match(/_thumb\/(\d+)\//) || [])[1] || null;
+    // Media ids of every video on the page that has one: an id-less video (custom thumbnail) can
+    // only take a playlist none of them owns.
+    const known = new Set([...document.querySelectorAll('video')].map((v) => midOf(v.poster)).filter(Boolean));
+    const owned = (u) => [...known].some((m) => u.includes(`/${m}/`));
+    // A video's box: X's player wrapper, else the <video>'s parent. Its images are the poster or
+    // first frame, never a photo.
+    const boxes = new Set();
+    for (const b of art.querySelectorAll('[data-testid="videoPlayer"], [data-testid="videoComponent"]')) boxes.add(b);
+    for (const v of art.querySelectorAll('video')) if (![...boxes].some((b) => b.contains(v))) boxes.add(v.parentElement || v);
+    for (const p of art.querySelectorAll('[data-testid="playButton"]')) if (![...boxes].some((b) => b.contains(p))) boxes.add(p.parentElement?.parentElement || p.parentElement || p);
+    const inVideo = (el) => [...boxes].some((b) => b.contains(el));
+    const quoted = (el) => !!el.closest('[data-testid="quoteTweet"]');
     const media = [];
+    const claimed = new Set();
     let unplayed = 0;
-    for (const v of art.querySelectorAll('video')) {
-      const poster = v.poster || art.querySelector('img[src*="video_thumb"]')?.src || '';
-      const src = v.currentSrc || v.src || '';
-      const dur = Number.isFinite(v.duration) ? v.duration * 1000 : 0;
+    for (const box of boxes) {
+      if (quoted(box)) continue;
+      const v = box.tagName === 'VIDEO' ? box : box.querySelector('video');
+      const poster = v?.poster || box.querySelector('img')?.src || '';
+      const src = v ? v.currentSrc || v.src || '' : '';
+      const dur = v && Number.isFinite(v.duration) ? v.duration * 1000 : 0;
       if (/^https:\/\/video\.twimg\.com\/.+\.mp4/i.test(src)) {
         media.push({ type: /tweet_video/.test(src) ? 'animated_gif' : 'video', media_url_https: poster, video_info: { duration_millis: dur, variants: [{ content_type: 'video/mp4', url: src, bitrate: 0 }] } });
         continue;
       }
-      const mid = (poster.match(/_thumb\/(\d+)\//) || [])[1];
-      const mine = mid ? loaded.filter((u) => u.includes(`/${mid}/`) && /\.m3u8(\?|$)/.test(u)) : [];
-      // The master playlist (lists every quality) rather than one quality's.
-      const master = mine.find((u) => /\/pl\/[^/]+\.m3u8/.test(u) && !/\/(avc1|hevc|mp4a|vp09)\//.test(u)) || mine.sort((a, b) => (Number((b.match(/\/\d+x(\d+)\//) || [])[1]) || 0) - (Number((a.match(/\/\d+x(\d+)\//) || [])[1]) || 0))[0];
-      if (master) media.push({ type: 'video', media_url_https: poster, video_info: { duration_millis: dur, variants: [{ content_type: 'application/x-mpegURL', url: master }] } });
+      // No <video> yet (only its poster and a play button): not loaded.
+      if (!v) { unplayed++; continue; }
+      const mid = midOf(poster);
+      // Its playlists: by media id; without one, the newest master no other video owns or took.
+      let mine = mid ? entries.filter((e) => e.name.includes(`/${mid}/`)) : entries.filter((e) => isMaster(e.name) && !owned(e.name) && !claimed.has(e.name));
+      mine = mine.sort((a, b) => b.startTime - a.startTime).map((e) => e.name);
+      const master = mine.find(isMaster) || mine.sort((a, b) => (Number((b.match(/\/\d+x(\d+)\//) || [])[1]) || 0) - (Number((a.match(/\/\d+x(\d+)\//) || [])[1]) || 0))[0];
+      if (master) { claimed.add(master); media.push({ type: 'video', media_url_https: poster, video_info: { duration_millis: dur, variants: [{ content_type: 'application/x-mpegURL', url: master }] } }); }
       else unplayed++;
     }
-    // Photos: the post's own images (pbs.twimg.com/media/<id>), at original size. Not avatars,
-    // video posters or link-card images (other paths), nor a quoted post's photos.
+    // Photos: the post's own images (pbs.twimg.com/media/<id>), at original size. Not a video's
+    // poster or first frame, avatars, link-card images, nor a quoted post's photos.
     const seenImg = new Set();
     for (const img of art.querySelectorAll('img[src*="pbs.twimg.com/media/"]')) {
-      if (img.closest('[data-testid="quoteTweet"]')) continue;
+      if (quoted(img) || inVideo(img)) continue;
       let u;
       try { u = new URL(img.currentSrc || img.src); } catch { continue; }
       const key = u.pathname.replace(/\.\w+$/, '');
@@ -211,8 +237,9 @@
     const author = (link.match(/^\/([^/]+)\/status/) || [])[1] ||
       (art.querySelector('[data-testid="User-Name"] a[href^="/"]')?.getAttribute('href') || '').replace(/^\//, '').split('/')[0] || undefined;
     const text = (art.querySelector('[data-testid="tweetText"]') || art.querySelector('div[lang]'))?.innerText?.trim() || '';
-    remember(id, author && author !== 'i' ? author : undefined, media, null, text);
-    return cache.get(id);
+    // Not cached: read again each time (a video not loaded yet shows up once it has).
+    const c = cache.get(id);
+    return { id, author: c?.author || (author && author !== 'i' ? author : undefined), media, text: c?.text || text, unplayed };
   }
 
   async function resolve(id) {
@@ -239,6 +266,8 @@
       title: (t?.text || '').slice(0, 140),
       items: t ? itemsFor(t) : [],
       error: t?.media.length ? undefined : 'No media in this post',
+      // Read from the page and a video in it hasn't loaded yet: say so (it appears once it has).
+      note: t?.unplayed ? `${t.unplayed} more video${t.unplayed > 1 ? 's' : ''} in this post ${t.unplayed > 1 ? "haven't" : "hasn't"} loaded yet: press play, then reopen MediaGrab.` : undefined,
     };
   }
 

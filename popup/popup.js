@@ -49,9 +49,18 @@ function render(posts) {
     const box = el('section', 'post');
     const head = el('div', 'post-h');
     head.append(el('span', 'site', SITE_NAMES[p.items?.[0]?.site] || ''), el('span', 'author', p.author || p.postId));
+    // Several videos in one post: one small button saves them all (into the same folder).
+    const vids = (p.items || []).filter((it) => it.kind === 'video');
+    if (vids.length > 1) {
+      const all = el('button', 'mini post-all', `⬇ All ${vids.length} videos`);
+      all.title = "Save every video in this post (the first asks where, the rest follow into the same folder; each row's Compress switch applies)";
+      all.onclick = () => download(vids);
+      head.append(all);
+    }
     box.append(head);
     if (p.title) box.append(el('div', 'title', p.title));
     if (p.error && !p.items?.length) box.append(el('div', 'err-line', p.error));
+    if (p.note) box.append(el('div', 'hint', p.note));
     for (const it of p.items || []) box.append(renderItem(it));
     listEl.append(box);
   }
@@ -387,6 +396,11 @@ chrome.runtime.onMessage.addListener((msg) => {
 
 allBtn.onclick = () => download(items);
 document.getElementById('settings').onclick = () => chrome.runtime.openOptionsPage();
+// ↻: forget finished jobs (saved, failed, cancelled) and the red "!", then look at the page afresh.
+document.getElementById('refresh').onclick = async () => {
+  await sw({ type: 'MG_RESET' }).catch(() => {});
+  location.reload();
+};
 document.getElementById('folder').onclick = () => sw({ type: 'MG_OPEN_FOLDER' }).catch(() => {});
 
 // ---------------------------------------------------------------- yt-dlp panel

@@ -14,7 +14,9 @@
 
   // JSON captured by inject/hook.js in the page world.
   window.addEventListener('message', (e) => {
-    if (e.source !== window || !e.data || e.data.__mg !== 'json') return;
+    if (e.source !== window || !e.data) return;
+    if (e.data.__mg === 'url') { try { MG.onUrl?.(e.data.url, e.data.t); } catch {} return; }
+    if (e.data.__mg !== 'json') return;
     try { MG.onJson?.(e.data.json, e.data.url); } catch (err) { console.debug('[MediaGrab]', err); }
   });
 

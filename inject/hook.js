@@ -13,6 +13,15 @@
   const post = (url, json) => {
     try { window.postMessage({ __mg: 'json', url, json }, location.origin); } catch {}
   };
+  // Video playlists the page's player asks for (X's player for posts whose data has no media):
+  // handed over as they happen, so none are missed. The browser's own list of requests
+  // (resource timing) stops at 250 entries, which a busy feed fills within a minute; it is
+  // enlarged too, for the content script's fallback.
+  try { performance.setResourceTimingBufferSize(20000); } catch {}
+  const PLAYLIST = /\.m3u8(\?|#|$)/i;
+  const postUrl = (url) => {
+    try { if (typeof url === 'string' && PLAYLIST.test(url)) window.postMessage({ __mg: 'url', url: new URL(url, location.href).href, t: performance.now() }, location.origin); } catch {}
+  };
   const parseLoose = (text) => {
     if (!text || !MEDIA.test(text)) return [];
     const t = text.replace(/^for \(;;\);/, '').trim();
@@ -28,6 +37,7 @@
 
   const origFetch = window.fetch;
   window.fetch = async function (...args) {
+    try { postUrl(args[0] && (args[0].url || String(args[0]))); } catch {}
     const res = await origFetch.apply(this, args);
     try {
       const url = res.url || (args[0] && (args[0].url || String(args[0])));
@@ -42,6 +52,7 @@
   const send = XMLHttpRequest.prototype.send;
   XMLHttpRequest.prototype.open = function (method, url) {
     this.__mgUrl = String(url);
+    postUrl(this.__mgUrl);
     return open.apply(this, arguments);
   };
   XMLHttpRequest.prototype.send = function () {

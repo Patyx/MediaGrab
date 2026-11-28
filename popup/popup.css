@@ -139,6 +139,7 @@ button:focus-visible { outline: 2px solid var(--save); outline-offset: 2px; }
 
 .post { margin-top: 10px; }
 .post-h { display: flex; gap: 6px; align-items: baseline; }
+.post-h .post-all { margin-left: auto; font-size: 11px; padding: 2px 8px; }
 .site {
   font-size: 12px;
   text-transform: uppercase;
