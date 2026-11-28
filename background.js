@@ -3,6 +3,7 @@
 import { getSettings as loadSettings, buildName, cleanFolder } from './lib/settings.js';
 import { helperOutdated, helperStatus, helperSave, ytdlpDownload, ytdlpUpdate, ytdlpProbe, cookiesFor, helperOpenFolder, helperOpenFile, helperCompress, helperEncoders, helperKill } from './lib/helper.js';
 import { normalizeQuality } from './lib/compress.js';
+import { streamsInTab } from './lib/streams.js';
 import { fmtSize, fmtRate } from './lib/compress.js';
 
 // Settings are read on every job; cache them until they change.
@@ -63,11 +64,28 @@ chrome.runtime.onInstalled.addListener(({ reason }) => {
     const common = { contexts: ['page', 'link', 'image', 'video'], documentUrlPatterns: MENU_PATTERNS };
     chrome.contextMenus.create({ id: 'mg-post', title: 'Download media from this post', ...common });
     chrome.contextMenus.create({ id: 'mg-audio', title: 'Download audio from this post', ...common });
+    // Any other site: a video whose own "Save video as" is greyed out (blob: / HLS players).
+    chrome.contextMenus.create({ id: 'mg-stream', title: 'Download this video with MediaGrab', contexts: ['video'], documentUrlPatterns: ['http://*/*', 'https://*/*'] });
   });
 });
 
 chrome.contextMenus.onClicked.addListener(async (info, tab) => {
-  if (!['mg-post', 'mg-audio'].includes(info.menuItemId) || !tab?.id) return;
+  if (info.menuItemId === 'mg-stream' && tab?.id && !siteOf(tab.url)) {
+    // The page's video stream (right-click grants access to this tab), through yt-dlp.
+    try {
+      const prefs = await getSettings();
+      if (!(await helperReady(prefs))) throw new Error('Downloading this video needs the MediaGrab Helper (Settings)');
+      const src = /^https?:/i.test(info.srcUrl || '') ? info.srcUrl : null;
+      const found = await streamsInTab(tab.id);
+      const pick = src || found.streams.find((s) => s.kind !== 'file')?.url || found.streams[0]?.url;
+      if (!pick) throw new Error('No video stream found on this page. Start the video playing, then try again.');
+      startStream({ url: pick, referer: tab.url, title: found.title || tab.title, key: `stream:${pick}`, compress: prefs.autoCompress ? 'auto' : null });
+    } catch (e) {
+      flagError(e);
+    }
+    return;
+  }
+  if (!['mg-post', 'mg-audio', 'mg-stream'].includes(info.menuItemId) || !tab?.id) return;
   const audio = info.menuItemId === 'mg-audio';
   try {
     const posts = (await askContent(tab, { type: 'MG_CONTEXT', linkUrl: info.linkUrl, srcUrl: info.srcUrl })) || [];
@@ -317,7 +335,9 @@ const siteLabel = (url) => {
 // yt-dlp, only for sites MediaGrab doesn't handle itself.
 // height: quality picked in the popup (resolution then wins over "prefer H.264").
 // info: a probe result whose info file the download can reuse.
-async function runYtdlp(j, { url, audio, height = null, info = null }) {
+// name: a ready file name (page video streams: from the page title); headers: extra request
+// headers for yt-dlp (the page as Referer, which stream servers often require).
+async function runYtdlp(j, { url, audio, height = null, info = null, name = null, headers = null }) {
   const prefs = await getSettings();
   const makeName = (i) => buildName({
     site: siteLabel(url),
@@ -334,7 +354,8 @@ async function runYtdlp(j, { url, audio, height = null, info = null }) {
   try {
     let saved = await ytdlpDownload({
       url,
-      name: info ? makeName(info) : null,
+      name: name || (info ? makeName(info) : null),
+      headers,
       infoFile: info?.infoFile || null,
       ext: audio || 'mp4',
       audio,
@@ -359,6 +380,17 @@ async function runYtdlp(j, { url, audio, height = null, info = null }) {
     fail(j, e);
   }
   pushStatus();
+}
+
+// A page's video stream (HLS / DASH playlist or a plain file) through yt-dlp, named after the page.
+async function startStream({ url, referer, title, key, audio = false, compress = null, quick = false }) {
+  const prefs = await getSettings();
+  const j = upsert({ jobId: crypto.randomUUID(), key, name: null, mode: audio ? 'audio' : 'media' });
+  j.compress = audio ? null : compress || null;
+  j.quick = !!quick;
+  pushStatus();
+  const name = buildName({ site: siteLabel(referer || url), handle: '', handleKind: 'name', desc: title || '', postId: 'video' }, prefs);
+  runYtdlp(j, { url, audio: audio ? prefs.audioFormat : null, name, headers: referer ? { Referer: referer } : null });
 }
 
 // compress: null | 'auto' (only if over the limit) | 'force' (always try).
@@ -493,6 +525,11 @@ const handlers = {
     await helperStatus(true, true);
     return r;
   },
+  // A video stream found on the page (popup's "Video streams on this page").
+  MG_STREAM({ url, referer, title, key, audio, compress, quick }) {
+    lastError = null;
+    startStream({ url, referer, title, key, audio, compress, quick });
+  },
   async MG_YTDLP({ url, audio, key, height, compress, quick }) {
     lastError = null;
     const prefs = await getSettings();
@@ -515,6 +552,13 @@ const handlers = {
     }
     const r = await p.promise;
     return { qualities: r.qualities, estimates: r.estimates };
+  },
+  // Text (X's scripts, to read its API version): the service worker has *.twimg.com access, no CORS.
+  async MG_FETCH_TEXT({ url }) {
+    if (!/^https:\/\/[\w.-]*(twimg\.com|x\.com)\/responsive-web\//.test(url)) throw new Error('not allowed');
+    const r = await fetch(url);
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    return r.text();
   },
   async MG_FETCH_JSON({ url, headers }) {
     const r = await fetch(url, { credentials: 'include', headers: headers || {} });

@@ -1,6 +1,7 @@
 import { getSettings } from '../lib/settings.js';
 import { overLimit, fmtSize, fmtRate } from '../lib/compress.js';
 import { helperOutdated } from '../lib/helper.js';
+import { streamsInTab, streamLabel } from '../lib/streams.js';
 
 const listEl = document.getElementById('list');
 const allBtn = document.getElementById('all');
@@ -443,6 +444,54 @@ async function fillQualities(sel, hint, est, chip, key, url) {
   };
 }
 
+// Other sites: the video streams the page's player loaded (HLS / DASH playlists, plain files),
+// downloaded with yt-dlp through the helper, the page as Referer.
+async function renderStreams(tab, helper, found) {
+  const box = el('section', 'post');
+  const head = el('div', 'post-h');
+  head.append(el('span', 'site', 'Video on this page'), el('span', 'author', new URL(tab.url).hostname.replace(/^www\./, '')));
+  box.append(head);
+  if (found.title || tab.title) box.append(el('div', 'title', found.title || tab.title));
+  if (!helper?.installed) {
+    const p = el('div', 'status', `Found ${found.streams.length} video stream(s). Downloading them needs the MediaGrab Helper. `);
+    const a = el('a', '', 'How?');
+    a.href = '#';
+    a.onclick = (e) => { e.preventDefault(); chrome.runtime.openOptionsPage(); };
+    p.append(a);
+    box.append(p);
+    listEl.append(box);
+    return;
+  }
+  const prefs = await prefsP;
+  compressReady = !!(prefs.useHelper && !helperOutdated(helper.version));
+  // Helper 1.8.0+ sends the page as Referer, which many stream servers require.
+  const [ma, mi] = String(helper.version || '0').split('.').map(Number);
+  if (ma < 1 || (ma === 1 && mi < 8)) box.append(el('div', 'hint', `Helper ${helper.version} doesn't send the page as Referer; some servers refuse without it. Run helper\\install.bat again for 1.8.0.`));
+  for (const s of found.streams.slice(0, 6)) {
+    const key = `stream:${s.url}`;
+    const go = (audio, quick) => {
+      setStatus(key, { state: 'queued', via: 'yt-dlp', mode: audio ? 'audio' : 'media' });
+      sw({ type: 'MG_STREAM', url: s.url, referer: tab.url, title: found.title || tab.title, key, audio, quick, compress: audio ? null : compressMode(key) });
+    };
+    const row = el('div', 'row');
+    const meta = el('div', 'meta');
+    const kind = s.kind === 'hls' ? 'HLS stream' : s.kind === 'dash' ? 'DASH stream' : 'Video file';
+    const nm = el('div', 'name', `${kind} · ${streamLabel(s.url)}`);
+    nm.title = s.url;
+    const status = el('div', 'status', '');
+    meta.append(nm, el('div', 'est', s.h ? `${s.h}p` : ''), status);
+    const r0 = { status, kind: 'video', bar: progressBar() };
+    rows.set(key, r0);
+    const btns = saveButtons(() => go(false, false), () => go(true, false), 'video', () => go(false, true));
+    r0.btns = btns;
+    r0.chipSlot = btns.chipSlot;
+    if (prefs.useHelper) btns.chipSlot.append(helperOutdated(helper.version) ? outdatedChip(helper.version) : makeChip(key, false));
+    row.append(el('div', 'thumb', '▶'), meta, btns, r0.bar.el);
+    box.append(row);
+  }
+  listEl.append(box);
+}
+
 async function renderYtdlp(tab, helper) {
   const box = el('section', 'post');
   const head = el('div', 'post-h');
@@ -504,7 +553,11 @@ async function renderYtdlp(tab, helper) {
     render(res.data.posts); // native sites never fall back to yt-dlp
   } else if (/^https?:/.test(tab.url || '')) {
     listEl.replaceChildren();
-    await renderYtdlp(tab, await helperP);
+    const helper = await helperP;
+    // Streams the page's own player loaded first (blob: videos, HLS), then yt-dlp's page extractor.
+    const found = await streamsInTab(tab.id).catch(() => null);
+    if (found?.streams?.length) await renderStreams(tab, helper, found);
+    await renderYtdlp(tab, helper);
   } else {
     showMessage('Open a page with a video to download it.');
   }

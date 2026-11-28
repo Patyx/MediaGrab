@@ -6,7 +6,7 @@
 
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
-$Version = '1.7.1'
+$Version = '1.8.0'
 $null = Add-Type -AssemblyName System.Windows.Forms
 $null = Add-Type -AssemblyName System.Drawing
 
@@ -292,6 +292,8 @@ function Get-BaseArgs($m, $cookieFile) {
   $a = @('--no-mtime', '--newline', '--no-colors', '--encoding', 'utf-8')
   if ($m.playlistItem) { $a += @('--yes-playlist', '--playlist-items', [string]$m.playlistItem) } else { $a += '--no-playlist' }
   if ($cookieFile) { $a += @('--cookies', $cookieFile) }
+  # 1.8.0: extra request headers (a page's video stream: the page as Referer).
+  if ($m.headers) { foreach ($p in $m.headers.PSObject.Properties) { if ($p.Name -match '^[A-Za-z-]+$' -and [string]$p.Value) { $a += @('--add-header', "$($p.Name):$([string]$p.Value)") } } }
   return $a
 }
 

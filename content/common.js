@@ -114,6 +114,12 @@
     return r.data;
   };
 
+  MG.bgFetchText = async (url) => {
+    const r = await chrome.runtime.sendMessage({ to: 'sw', type: 'MG_FETCH_TEXT', url });
+    if (!r?.ok) throw new Error(r?.error || 'fetch failed');
+    return r.data;
+  };
+
   // Size/bitrate estimate from bitrates (bps) and duration (s); bytes wins when known exactly.
   MG.est = ({ vbps, abps = 0, w = 0, h = 0, dur = 0, bytes = 0 }) => {
     if (!vbps && !bytes) return null;

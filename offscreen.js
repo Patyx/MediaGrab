@@ -277,11 +277,18 @@ async function resolveX(s, prefs) {
   const mp4s = (s.variants || []).map((v) => ({ ...v, codec: 'avc1' }));
   const best = pickVideo(mp4s, prefs);
   const mp4Urls = [best?.url, ...[...mp4s].sort((a, b) => b.br - a.br).map((v) => v.url)];
-  if (s.hls && prefs.xHls !== false && !s.gif) {
+  // HLS only (video read from the player): use it whatever the HLS setting says.
+  if (s.hls && !s.gif && (prefs.xHls !== false || !best)) {
     try {
-      const master = parseMaster(await (await okFetch(s.hls)).text(), s.hls);
+      const text = await (await okFetch(s.hls)).text();
+      const master = parseMaster(text, s.hls);
+      // One quality's playlist rather than the master: that one (video only if audio is separate).
+      if (!master.variants.length && !best) {
+        const media = parseMedia(text, s.hls);
+        if (!media.ts && !media.byterange) return { video: { hls: s.hls }, audio: null };
+      }
       const v = pickVideo(master.variants, prefs);
-      if (v && res(v) > res(best)) {
+      if (v && (!best || res(v) > res(best))) {
         const media = parseMedia(await (await okFetch(v.url)).text(), v.url);
         if (!media.ts && !media.byterange) {
           const group = v.audioGroup && master.audio[v.audioGroup];

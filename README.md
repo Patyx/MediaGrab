@@ -33,11 +33,12 @@
 | Site | What it gets | Notes |
 |---|---|---|
 | Reddit | Best video + best audio from `v.redd.it`, merged | Galleries, GIFs, images, crossposts, and Redgifs / Imgur / Streamable links |
-| X | Highest-bitrate MP4, or the HLS stream when it's sharper | Photos at original size |
+| X | Highest-bitrate MP4, or the HLS stream when it's sharper | Photos at original size. Age-restricted posts (no media in X's data): read from the post's player and photos on the page |
 | Instagram | DASH video + audio when sharper than the progressive MP4 | Posts, reels, carousels, stories |
 | TikTok | Highest-resolution stream, no watermark | Photo posts too |
 | Facebook | DASH video + audio, or HD progressive | Reels, video and photo pages, single posts (not feeds) |
 | Anything else | yt-dlp (helper) | YouTube and ~1,800 other sites, with a quality picker |
+| Any page with a video player | The HLS / DASH playlist or file the page's player loaded, via yt-dlp (helper) | For players whose video is a `blob:` URL ("Save video as" greyed out): the popup lists the streams, or right-click the video → *Download this video with MediaGrab*. AES-128 encrypted HLS works; the page is sent as Referer |
 
 ## Install
 
