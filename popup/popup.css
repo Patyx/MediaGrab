@@ -9,6 +9,8 @@
   --save: #c93f0b;         /* deep orange, matches the app icon; white text stays readable */
   --save-hover: #b03507;
   --save-fg: #ffffff;
+  --saveas: #b3261e;
+  --saveas-hover: #9c1f18;
   --audio-bg: #ede9fe;
   --audio-fg: #6d28d9;
   --ok: #15803d;
@@ -26,6 +28,8 @@
     --accent: #3b82f6;
     --save: #d9480f;
     --save-hover: #ea580c;
+    --saveas: #c2381f;
+    --saveas-hover: #d9452a;
     --audio-bg: #2a1f45;
     --audio-fg: #c4b5fd;
     --ok: #4ade80;
@@ -84,6 +88,21 @@ button.icon { padding: 4px 8px; font-size: 15px; line-height: 1; }
 /* Big square Save + smaller Audio to its right */
 /* Save | Audio on top, Compress spanning both underneath */
 .btns { display: grid; grid-template-columns: auto auto; gap: 4px; align-items: start; flex: none; }
+.btns.has-quick { grid-template-columns: auto auto auto; }
+.btns.has-quick:not(:has(button.audio)) { grid-template-columns: auto auto; }
+/* Save… (with the dialog): the small one on the left, a redder shade of the Save orange. */
+button.saveas {
+  width: 40px;
+  height: 60px;
+  border-radius: 9px;
+  background: var(--saveas);
+  border-color: var(--saveas);
+  color: var(--save-fg);
+}
+button.saveas .ico { font-size: 16px; }
+button.saveas .lbl { font-size: 10px; }
+button.saveas:hover { background: var(--saveas-hover); border-color: var(--saveas-hover); }
+button.save .lbl { text-align: center; padding: 0 3px; }
 .btns button {
   display: flex;
   flex-direction: column;

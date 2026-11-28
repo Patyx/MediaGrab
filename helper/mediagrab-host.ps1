@@ -6,7 +6,7 @@
 
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
-$Version = '1.7.0'
+$Version = '1.7.1'
 $null = Add-Type -AssemblyName System.Windows.Forms
 $null = Add-Type -AssemblyName System.Drawing
 
@@ -119,6 +119,8 @@ function Enable-SharpDialogs {
 # Returns the chosen path, or $null if the user cancelled. With $dir set (later files of a
 # "Download all"), saves next to the first file without asking.
 function Select-SavePath([string]$name, [string]$ext, [string]$dir) {
+  # '*last' (Quick save, 1.7.1): no dialog, into the last folder a file was saved to.
+  if ($dir -eq '*last') { $dir = Get-LastDir }
   if ($dir -and (Test-Path -LiteralPath $dir -PathType Container)) {
     return Get-UniquePath ([IO.Path]::Combine($dir, "$name.$ext"))
   }

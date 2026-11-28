@@ -95,7 +95,7 @@ function renderItem(it) {
   const est = estLine(it.est);
   const status = el('div', 'status', '');
   meta.append(est, status);
-  const btns = saveButtons(() => download([it]), it.kind === 'video' ? () => download([it], 'audio') : null, it.kind);
+  const btns = saveButtons(() => download([it]), it.kind === 'video' ? () => download([it], 'audio') : null, it.kind, () => download([it], 'media', true));
   const bar = progressBar();
   rows.set(it.key, { status, kind: it.kind, est, chipSlot: btns.chipSlot, btns, item: it, bar });
   row.append(thumb, meta, btns, bar.el);
@@ -193,13 +193,26 @@ function outdatedChip(version) {
 
 // Big square Save button, a slim full-height Audio button to its right (videos only),
 // and a slot under both for the Compress toggle.
-function saveButtons(onSave, onAudio, kind = 'video') {
+function saveButtons(onSave, onAudio, kind = 'video', onQuick = null) {
   const btns = el('div', 'btns');
+  const what = kind === 'video' ? 'video' : 'image';
+  // Left: "Save…" with the Save dialog (or as set in Settings). Middle, the big one: "Quick save",
+  // no dialog, straight into the last folder you saved to (helper) or your download folder (Chrome).
+  if (onQuick) {
+    const dlg = el('button', 'saveas');
+    dlg.title = `Save ${what}… (choose where)`;
+    dlg.setAttribute('aria-label', dlg.title);
+    dlg.append(el('span', 'ico', '⬇'), el('span', 'lbl', 'Save…'));
+    dlg.onclick = onSave;
+    btns.append(dlg);
+    btns.saveAs = dlg;
+    btns.classList.add('has-quick');
+  }
   const save = el('button', 'save');
-  save.title = kind === 'video' ? 'Save video' : 'Save image';
+  save.title = onQuick ? `Quick save: no dialog, into the last folder you saved to (with the helper) or your download folder` : `Save ${what}`;
   save.setAttribute('aria-label', save.title);
-  save.append(el('span', 'ico', '⬇'), el('span', 'lbl', 'Save'));
-  save.onclick = onSave;
+  save.append(el('span', 'ico', '⬇'), el('span', 'lbl', onQuick ? 'Quick save' : 'Save'));
+  save.onclick = onQuick || onSave;
   btns.append(save);
   btns.save = save;
   if (onAudio) {
@@ -216,13 +229,13 @@ function saveButtons(onSave, onAudio, kind = 'video') {
   return btns;
 }
 
-function download(list, mode = 'media') {
+function download(list, mode = 'media', quick = false) {
   const compress = {};
   for (const it of list) {
     setStatus(it.key, { state: 'queued', mode });
     if (mode === 'media' && compressMode(it.key)) compress[it.key] = compressMode(it.key);
   }
-  sw({ type: 'MG_DOWNLOAD', items: list, mode, compress });
+  sw({ type: 'MG_DOWNLOAD', items: list, mode, compress, quick });
 }
 
 const TEXT = {
@@ -379,14 +392,14 @@ document.getElementById('folder').onclick = () => sw({ type: 'MG_OPEN_FOLDER' })
 
 const domainOf = (url) => new URL(url).hostname.split('.').slice(-2).join('.');
 
-function ytdlp(url, audio, key, height = null) {
+function ytdlp(url, audio, key, height = null, quick = false) {
   // Cookie access for this site (asked once per site; must run inside the click).
   const compress = audio ? null : compressMode(key);
   chrome.permissions.request({ origins: [`*://*.${domainOf(url)}/*`] })
     .catch(() => false)
     .finally(() => {
       setStatus(key, { state: 'queued', via: 'yt-dlp', mode: audio ? 'audio' : 'media' });
-      sw({ type: 'MG_YTDLP', url, audio, key, height, compress });
+      sw({ type: 'MG_YTDLP', url, audio, key, height, compress, quick });
     });
 }
 
@@ -463,6 +476,8 @@ async function renderYtdlp(tab, helper) {
   const btns = saveButtons(
     () => ytdlp(tab.url, false, key, sel.value ? Number(sel.value) : null),
     () => ytdlp(tab.url, true, key),
+    'video',
+    () => ytdlp(tab.url, false, key, sel.value ? Number(sel.value) : null, true),
   );
   row0.btns = btns;
   row0.chipSlot = btns.chipSlot;

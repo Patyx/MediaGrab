@@ -119,8 +119,9 @@ function downloadOpts(url, name, ext, s) {
 }
 
 // If Chrome rejects the name (unusual Unicode etc.), retry once with a plain ASCII version.
-async function saveFile(url, name, ext) {
-  const s = await getSettings();
+// quick: no Save As dialog, whatever the setting (the popup's Quick button).
+async function saveFile(url, name, ext, quick = false) {
+  const s = { ...(await getSettings()), ...(quick ? { saveAs: false } : {}) };
   try {
     return await chrome.downloads.download(downloadOpts(url, name, ext, s));
   } catch (e) {
@@ -242,7 +243,7 @@ async function deliver(j, url, ext) {
         compress = false;
       }
       const saved = await helperSave({
-        url, name: j.name, ext: wantMp3 ? 'mp3' : ext, group: j.group,
+        url, name: j.name, ext: wantMp3 ? 'mp3' : ext, group: j.group, quick: !!j.quick,
         convert: wantMp3 ? 'mp3' : null, stage: compress, mp3Quality: prefs.mp3Quality,
         isCancelled: () => !!j.cancelRequested,
       });
@@ -264,7 +265,7 @@ async function deliver(j, url, ext) {
   } else if (wantMp3) {
     j.warning = 'MP3 needs the MediaGrab Helper (with "Save files through the helper" on), saved as M4A';
   }
-  j.downloadId = await saveFile(url, j.name, ext);
+  j.downloadId = await saveFile(url, j.name, ext, !!j.quick);
 }
 
 // Re-encode a saved video to AV1 (or HEVC) via the helper; returns { path, size } of the kept file.
@@ -344,6 +345,7 @@ async function runYtdlp(j, { url, audio, height = null, info = null }) {
       cookies: await cookiesFor(url),
       playlistItem: null,
       group: j.group,
+      quick: !!j.quick,
       makeName,
       onProgress: (ev) => {
         if (ev.pid) j.pid = ev.pid;
@@ -360,12 +362,13 @@ async function runYtdlp(j, { url, audio, height = null, info = null }) {
 }
 
 // compress: null | 'auto' (only if over the limit) | 'force' (always try).
-async function startJob(item, mode = 'media', group = null, compress = null) {
+async function startJob(item, mode = 'media', group = null, compress = null, quick = false) {
   prune();
   const prefs = await getSettings();
   const name = item.name ? buildName(item.name, prefs) : item.filename.replace(/\//g, '_');
   const j = upsert({ jobId: crypto.randomUUID(), key: item.key, name, mode });
   j.group = group;
+  j.quick = !!quick;
   j.compress = item.kind === 'video' && mode === 'media' ? compress : null;
   pushStatus();
   try {
@@ -418,10 +421,10 @@ const handlers = {
     return posts === null ? { unsupported: true, posts: [] } : { unsupported: false, posts };
   },
   // compress: { [item key]: 'auto' | 'force' } from the popup's per-item toggles.
-  MG_DOWNLOAD({ items, mode, compress }) {
+  MG_DOWNLOAD({ items, mode, compress, quick }) {
     lastError = null;
     const group = items.length > 1 ? crypto.randomUUID() : null;
-    items.forEach((it) => startJob(it, mode || 'media', group, compress?.[it.key] || null));
+    items.forEach((it) => startJob(it, mode || 'media', group, compress?.[it.key] || null, !!quick));
   },
   // Exact size of an item before downloading (asks the server, downloads nothing).
   async MG_SIZE({ item }) {
@@ -490,11 +493,12 @@ const handlers = {
     await helperStatus(true, true);
     return r;
   },
-  async MG_YTDLP({ url, audio, key, height, compress }) {
+  async MG_YTDLP({ url, audio, key, height, compress, quick }) {
     lastError = null;
     const prefs = await getSettings();
     const j = upsert({ jobId: crypto.randomUUID(), key, name: null, mode: audio ? 'audio' : 'media' });
     j.compress = audio ? null : compress || null;
+    j.quick = !!quick;
     pushStatus();
     const p = probes.get(url);
     probes.delete(url); // the helper deletes the info file after use

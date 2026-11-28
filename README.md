@@ -18,7 +18,7 @@
 ## Features
 
 - **Full quality, with sound.** Reddit and Instagram serve video and audio as separate streams. MediaGrab downloads the best of each and merges them locally into one MP4, copying the streams without re-encoding.
-- **Toolbar popup** lists the media in the post you're viewing (or the posts on screen in a feed): a big **Save** button per item, **Audio** for videos, and **Download all**.
+- **Toolbar popup** lists the media in the post you're viewing (or the posts on screen in a feed): a big **Quick save** button per item (no dialog: straight into the last folder you saved to, or your download folder), a smaller **Save…** to its left (choose where), **Audio** for videos, and **Download all**.
 - **Right-click** any post → *Download media from this post* / *Download audio from this post*.
 - **Galleries and carousels**: every image and video in a post, numbered.
 - **Audio only** as MP3 (converted by the helper's ffmpeg) or M4A (the original track, no re-encoding).
